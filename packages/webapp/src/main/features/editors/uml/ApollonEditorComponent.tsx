@@ -1,5 +1,6 @@
 import { AgentComponentType, ApollonEditor, LineageProvider, UMLModel, diagramBridge } from '@besser/wme';
-import React, { useEffect, useRef, useContext, useCallback, useMemo } from 'react';
+import type { GatewayGovernanceRequest } from '@besser/wme';
+import React, { lazy, Suspense, useEffect, useRef, useContext, useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { toEditorLocale } from '../../../shared/i18n/languages';
@@ -25,6 +26,19 @@ import { notifyError, reportError } from '../../../shared/services/errors/report
 import { isAgenticModeEnabled } from '../../../shared/perspectives';
 import { useAgentDiagramLinker, useElementPickerProvider } from '../../inter-diagram';
 import { useTraceabilityProvider } from '../../traceability';
+import { loadGatewayGovernanceDialog } from '../../governance';
+
+const GatewayGovernanceDialog = lazy(() =>
+  loadGatewayGovernanceDialog().then(({ GatewayGovernanceDialog }) => ({
+    default: GatewayGovernanceDialog,
+  })),
+);
+
+interface GatewayGovernanceSession {
+  request: GatewayGovernanceRequest;
+  revision: number;
+  apply: (dsl: string) => boolean;
+}
 
 export const ApollonEditorComponent: React.FC = () => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -37,6 +51,7 @@ export const ApollonEditorComponent: React.FC = () => {
   const reduxDiagram = useAppSelector(selectActiveDiagram);
   const options = useAppSelector(selectEditorOptions);
   const editorRevision = useAppSelector(selectEditorRevision);
+  const [gatewayGovernance, setGatewayGovernance] = useState<GatewayGovernanceSession | null>(null);
   const stateMachineDiagrams = useAppSelector(selectStateMachineDiagrams);
   const quantumCircuitDiagrams = useAppSelector(selectQuantumCircuitDiagrams);
   const project = useAppSelector(selectProject);
@@ -260,11 +275,13 @@ export const ApollonEditorComponent: React.FC = () => {
       const runId = ++setupRunRef.current;
 
       // Always destroy old editor before creating a new one
+      setGatewayGovernance(null);
       await cleanupEditor();
       if (!containerRef.current || runId !== setupRunRef.current) return;
 
       const currentOptions = optionsRef.current;
       const currentDiagram = reduxDiagramRef.current;
+      let savedGovernanceModel: string | undefined;
 
       const nextEditor = new ApollonEditor(containerRef.current, {
         ...currentOptions,
@@ -313,6 +330,12 @@ export const ApollonEditorComponent: React.FC = () => {
 
       // Subscribe to model changes (debounced to avoid excessive localStorage writes on every keystroke)
       modelSubscriptionRef.current = nextEditor.subscribeToModelChange((model: UMLModel) => {
+        // Apply persists immediately. Skip the engine's delayed echo of that exact model.
+        if (savedGovernanceModel !== undefined) {
+          const alreadySaved = JSON.stringify(model) === savedGovernanceModel;
+          savedGovernanceModel = undefined;
+          if (alreadySaved) return;
+        }
         if (debouncedSaveRef.current) clearTimeout(debouncedSaveRef.current);
         debouncedSaveRef.current = setTimeout(() => {
           dispatch(updateDiagramModelThunk({ model }));
@@ -326,6 +349,25 @@ export const ApollonEditorComponent: React.FC = () => {
       nextEditor.setLineageProvider(lineageProviderRef.current);
       nextEditor.setElementPickerProvider(elementPickerRef.current);
       nextEditor.setTraceabilityProvider(traceabilityRef.current);
+      nextEditor.setGatewayGovernanceEditor((request) => {
+        setGatewayGovernance({
+          request,
+          revision: editorRevision,
+          apply: (dsl) => {
+            if (editorRef.current !== nextEditor || reduxDiagramRef.current?.id !== currentDiagram?.id ||
+                !nextEditor.updateGatewayGovernance(request, dsl)) return false;
+            if (dsl === request.dsl) return true;
+            if (debouncedSaveRef.current) {
+              clearTimeout(debouncedSaveRef.current);
+              debouncedSaveRef.current = null;
+            }
+            const model = nextEditor.model;
+            savedGovernanceModel = JSON.stringify(model);
+            dispatch(updateDiagramModelThunk({ model })).unwrap().catch(notifyError('Saving governance policy'));
+            return true;
+          },
+        });
+      });
 
       setEditor!(nextEditor);
 
@@ -381,10 +423,21 @@ export const ApollonEditorComponent: React.FC = () => {
   }, [linker]);
 
   return (
-    <div
-      ref={containerRef}
-      className="flex flex-col grow overflow-hidden w-full h-full min-h-0"
-      style={{ backgroundColor: 'var(--apollon-background, #ffffff)' }}
-    />
+    <>
+      <div
+        ref={containerRef}
+        className="flex flex-col grow overflow-hidden w-full h-full min-h-0"
+        style={{ backgroundColor: 'var(--apollon-background, #ffffff)' }}
+      />
+      {gatewayGovernance?.revision === editorRevision && (
+        <Suspense fallback={null}>
+          <GatewayGovernanceDialog
+            request={gatewayGovernance.request}
+            onApply={gatewayGovernance.apply}
+            onClose={() => setGatewayGovernance(null)}
+          />
+        </Suspense>
+      )}
+    </>
   );
 };
