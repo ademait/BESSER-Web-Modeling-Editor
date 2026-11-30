@@ -3,6 +3,7 @@ import { workspaceReducer } from './workspaceSlice';
 import { errorReducer } from './errorManagementSlice';
 import { specDrivenReducer } from '../../features/spec-driven/state/specDrivenSlice';
 import { agentSimulationReducer } from '../../features/agent-simulation/agentSimulationSlice';
+import { governanceReducer } from '../../features/governance';
 
 export const store = configureStore({
   reducer: {
@@ -10,6 +11,7 @@ export const store = configureStore({
     errors: errorReducer,
     specDriven: specDrivenReducer,
     agentSimulation: agentSimulationReducer,
+    governance: governanceReducer,
   },
   middleware: (getDefaultMiddleware) => getDefaultMiddleware(),
   devTools: !import.meta.env.PROD,
